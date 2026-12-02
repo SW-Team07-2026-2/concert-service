@@ -81,7 +81,8 @@ public class EntryService {
         if (b.getCheckedInAt() != null) {
             throw new GeneralException(BookingErrorCode.ALREADY_CHECKED_IN).with("checkedInAt", b.getCheckedInAt());
         }
-        OffsetDateTime startsAt = sessionStartsAt(b);
+        ConcertSessionEntity session = openSession(b);
+        OffsetDateTime startsAt = session.getStartsAt();
         requireOpen(startsAt, OffsetDateTime.now(clock));
         EntryQrTokens.Issued qr = tokens.issue(b.getId(), b.getConcertId(), window.closesAt(startsAt).toInstant());
         return new EntryQr(qr.token(), OffsetDateTime.ofInstant(qr.expiresAt(), ZoneOffset.UTC));
@@ -94,7 +95,7 @@ public class EntryService {
         Map<Long, ConcertSessionEntity> open = new LinkedHashMap<>();
         for (ConcertSessionEntity s : sessionRepository.findByStartsAtLessThanEqualAndStartsAtGreaterThanOrderByStartsAtAsc(
                 now.plusMinutes(window.openBeforeMinutes()), now.minusMinutes(window.closeAfterMinutes()))) {
-            open.putIfAbsent(s.getConcertId(), s);
+            if (!s.isCancelled()) open.putIfAbsent(s.getConcertId(), s);
         }
         List<ConcertEntity> concerts = concertRepository.findAllById(open.keySet());
         Map<Long, VenueEntity> venues = venueRepository.findAllById(concerts.stream().map(ConcertEntity::getVenueId).distinct().toList())
@@ -120,7 +121,7 @@ public class EntryService {
         if (qr.concertId() != concertId) throw new GeneralException(BookingErrorCode.WRONG_CONCERT);
         BookingEntity booking = bookingRepository.findById(qr.bookingId()).orElseThrow(() -> new GeneralException(BookingErrorCode.ENTRY_QR_INVALID));
         OffsetDateTime now = OffsetDateTime.now(clock);
-        requireOpen(sessionStartsAt(booking), now);
+        requireOpen(openSession(booking).getStartsAt(), now);
         if (qr.expired(now.toInstant())) throw new GeneralException(BookingErrorCode.ENTRY_QR_EXPIRED);
         if (bookingRepository.checkIn(qr.bookingId(), checkerId, now) == 0) {
             BookingEntity b = bookingRepository.findById(qr.bookingId()).orElseThrow(() -> new GeneralException(BookingErrorCode.ENTRY_QR_INVALID));
@@ -148,7 +149,10 @@ public class EntryService {
         }
     }
 
-    private OffsetDateTime sessionStartsAt(BookingEntity b) {
-        return sessionRepository.findById(b.getSessionId()).orElseThrow().getStartsAt();
+    /** 취소, 연기한 회차는 환불 정리 전이어도 입장 불가 (409 ENTRY_NOT_AVAILABLE) */
+    private ConcertSessionEntity openSession(BookingEntity b) {
+        ConcertSessionEntity s = sessionRepository.findById(b.getSessionId()).orElseThrow();
+        if (s.isCancelled()) throw new GeneralException(BookingErrorCode.ENTRY_NOT_AVAILABLE, "취소된 회차입니다");
+        return s;
     }
 }

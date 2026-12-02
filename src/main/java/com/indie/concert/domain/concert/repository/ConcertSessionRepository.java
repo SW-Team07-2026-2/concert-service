@@ -27,6 +27,17 @@ public interface ConcertSessionRepository {
     List<ConcertSessionEntity> findByStartsAtLessThanEqualAndStartsAtGreaterThanOrderByStartsAtAsc(OffsetDateTime opensBy,
                                                                                                  OffsetDateTime startedAfter);
 
+    /** 환불이 끝나면 알림을 보낼 취소 회차 (정리 작업) */
+    List<ConcertSessionEntity> findByCancelNoticeIdIsNotNull();
+
+    /**
+     * 취소 알림을 한 번만 보내게 - 다른 Pod 가 먼저 보냈으면 0
+     *
+     * @param id 회차 ID
+     * @param noticeId 보낼 공지 ID
+     */
+    int clearCancelNotice(long id, long noticeId);
+
     ConcertSessionEntity save(ConcertSessionEntity session);
 
     void delete(ConcertSessionEntity session);

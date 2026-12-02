@@ -71,7 +71,7 @@ public interface ConcertSeatJpaRepository extends JpaRepository<ConcertSeatEntit
             """, nativeQuery = true)
     List<SeatMapRow> findSeatMap(@Param("concertId") long concertId, @Param("sessionId") long sessionId);
 
-    /** 좌석 화면(findSeatMap)과 같은 상태 기준 - uq_concert_seat 로 이 공연 좌석을 셉니다 (아직 시작하지 않은 회차만) */
+    /** 좌석 화면(findSeatMap)과 같은 상태 기준 - uq_concert_seat 로 이 공연 좌석을 셉니다 (아직 시작하지 않은, 취소하지 않은 회차만) */
     @Override
     @Query(value = """
             SELECT count(*) AS total,
@@ -79,7 +79,7 @@ public interface ConcertSeatJpaRepository extends JpaRepository<ConcertSeatEntit
                    count(*) FILTER (WHERE cs.status NOT IN ('SOLD', 'PAYING')
                                       AND NOT (cs.status = 'HELD' AND coalesce(cs.hold_expires_at > now(), false))) AS available
             FROM concert_seat cs JOIN concert_session ss ON ss.id = cs.session_id
-            WHERE cs.concert_id = :concertId AND ss.starts_at > now()
+            WHERE cs.concert_id = :concertId AND ss.starts_at > now() AND ss.cancelled_at IS NULL
             """, nativeQuery = true)
     SeatCounts countSeats(@Param("concertId") long concertId);
 
