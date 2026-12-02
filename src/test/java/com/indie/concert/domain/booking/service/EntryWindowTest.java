@@ -2,6 +2,7 @@ package com.indie.concert.domain.booking.service;
 
 import com.indie.concert.domain.booking.dto.response.EntryInfo;
 import com.indie.concert.domain.booking.entity.BookingEntity;
+import com.indie.concert.domain.concert.entity.ConcertSessionEntity;
 import com.indie.concert.global.config.ConcertProperties;
 import org.junit.jupiter.api.Test;
 
@@ -53,6 +54,20 @@ class EntryWindowTest {
         assertThat(info.entryQrClosesAt()).isEqualTo(START.plusMinutes(30));
         assertThat(info.checkedInAt()).isNull();
         assertThat(info.serverTime()).isEqualTo(now);
+    }
+
+    /** 취소, 연기한 회차 - 결제한 예매도 환불 정리 전부터 UNAVAILABLE, 입장 시간은 그대로 채움 */
+    @Test
+    void cancelledSessionIsUnavailable() {
+        ConcertSessionEntity session = new ConcertSessionEntity(1L, START);
+        BookingEntity paid = booking(BookingEntity.Status.CONFIRMED, null, null);
+        assertThat(window.info(paid, session, START).entryStatus()).isEqualTo("AVAILABLE");
+
+        session.cancel(START.minusDays(1), 99L);
+        EntryInfo info = window.info(paid, session, START);
+
+        assertThat(info.entryStatus()).isEqualTo("UNAVAILABLE");
+        assertThat(info.entryQrOpensAt()).isEqualTo(START.minusMinutes(60));
     }
 
     private static BookingEntity booking(BookingEntity.Status status, OffsetDateTime checkedInAt, OffsetDateTime withdrawnAt) {

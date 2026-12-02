@@ -103,6 +103,20 @@ class QueueServiceTest {
         assertThat(pollAfterAtRank(5_000)).isEqualTo(15_000);   // 250초 -> 상한 15초
     }
 
+    /** 기다리는 중 모든 회차 취소 - 진입, 조회 모두 409 QUEUE_CLOSED (프론트는 조회를 멈춤) */
+    @Test
+    void cancelledConcertClosesQueueForWaitingUsers() {
+        ConcertEntity concert = onSaleConcert();
+        when(concert.getCancelledAt()).thenReturn(AT.minusMinutes(1));
+        when(store.rank(1L, 5L)).thenReturn(OptionalLong.of(3));
+
+        assertThatThrownBy(() -> service.status(1L, 5L))
+                .isInstanceOfSatisfying(GeneralException.class, e -> assertThat(e.getErrorCode().getCode()).isEqualTo("QUEUE_CLOSED"));
+        assertThatThrownBy(() -> service.enter(1L, 6L))
+                .isInstanceOfSatisfying(GeneralException.class, e -> assertThat(e.getErrorCode().getCode()).isEqualTo("QUEUE_CLOSED"));
+        verify(store, never()).heartbeat(anyLong(), anyLong());
+    }
+
     /** 모든 좌석이 결제 완료 - 진입은 410 SOLD_OUT, 기다리던 사람은 SOLD_OUT 을 받고 조회를 멈춤, 입장 처리도 멈춤 */
     @Test
     void soldOutClosesQueue() {

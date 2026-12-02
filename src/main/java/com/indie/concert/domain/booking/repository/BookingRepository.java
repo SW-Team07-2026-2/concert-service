@@ -74,6 +74,15 @@ public interface BookingRepository {
     /** 회차를 지워도 되나 - 예매 기록(상태 무관)이 있으면 못 지웁니다 */
     boolean existsBySession(long sessionId);
 
+    /** 회차 취소, 연기 정리 - 취소된 회차의 아직 닫히지 않은 예매 (Payment 불통으로 남은 건은 다음 주기에) */
+    List<Long> findOpenInCancelledSessions(int limit);
+
+    /** 회차의 아직 닫히지 않은 예매 수 - 0 이면 취소 알림을 보냅니다 */
+    int countOpenBySession(long sessionId);
+
+    /** 취소 알림 받을 회원 - 이 회차의 취소된 예매를 가진 회원 (탈퇴 회원 빼고) */
+    List<Long> findCancelledUserIdsBySession(long sessionId);
+
     /** 정리할 선점 - 서버 마감(DB now())이 지났고 결제 중이 아닌 PENDING (idx_booking_hold) */
     List<Long> findExpiredHolds(int limit);
 

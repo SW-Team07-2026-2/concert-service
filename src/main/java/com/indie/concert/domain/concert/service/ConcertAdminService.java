@@ -4,13 +4,16 @@ import com.indie.concert.domain.booking.repository.BookingRepository;
 import com.indie.concert.domain.concert.dto.event.ConcertEvents;
 import com.indie.concert.domain.concert.dto.request.ConcertCreateRequest;
 import com.indie.concert.domain.concert.dto.request.ConcertUpdateRequest;
+import com.indie.concert.domain.concert.dto.request.SessionCancelRequest;
 import com.indie.concert.domain.concert.dto.request.SessionRequest;
 import com.indie.concert.domain.concert.dto.request.VenueCreateRequest;
 import com.indie.concert.domain.concert.dto.response.ArtistRef;
 import com.indie.concert.domain.concert.dto.response.ConcertDetail;
+import com.indie.concert.domain.concert.dto.response.SessionCancelView;
 import com.indie.concert.domain.concert.dto.response.VenueView;
 import com.indie.concert.domain.concert.entity.ArtistEntity;
 import com.indie.concert.domain.concert.entity.ConcertEntity;
+import com.indie.concert.domain.concert.entity.ConcertNoticeEntity;
 import com.indie.concert.domain.concert.entity.ConcertSessionEntity;
 import com.indie.concert.domain.concert.entity.VenueEntity;
 import com.indie.concert.domain.concert.exception.SessionErrorCode;
@@ -29,6 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -43,12 +47,17 @@ import java.util.stream.Collectors;
  * 장르 SOLO = 라인업 아티스트의 장르 (artist.updated 로 함께 갱신, 관리자가 정하지 않음)
  * FESTIVAL = 관리자가 정함 (아티스트 이벤트로 덮어쓰지 않음)
  * 라인업 PUT 으로 전체 교체 - 새로 들어온 아티스트가 있으면 concert.lineup_updated (그 팔로워에게 알림)
+ * 회차 취소, 연기 - 판매 중지 + 공지 저장, 환불과 알림은 정리 작업 (환불 -> 알림 순서, 이용약관 제9조)
  * </pre>
  */
 @Service
 public class ConcertAdminService {
 
     private static final Logger log = LoggerFactory.getLogger(ConcertAdminService.class);
+
+    /** 회차 취소, 연기 공지 끝에 붙는 환불 안내 (이용약관 제9조) */
+    static final String REFUND_NOTE = "\n\n이 회차의 예매는 모두 취소하고 결제 금액 전액을 결제한 수단으로 환불합니다. "
+            + "결제 대행사, 카드사 사정에 따라 환불이 반영되기까지 며칠 걸릴 수 있습니다.";
 
     private final VenueRepository venueRepository;
     private final ConcertRepository concertRepository;
@@ -58,6 +67,7 @@ public class ConcertAdminService {
     private final ArtistRepository artistRepository;
     private final ConcertArtistRepository concertArtistRepository;
     private final ConcertService concertService;
+    private final ConcertNoticeService noticeService;
     private final LineupReader lineupReader;
     private final ConcertEvents events;
     private final Clock clock;
@@ -66,7 +76,7 @@ public class ConcertAdminService {
                                ConcertSessionRepository sessionRepository, ConcertSeatRepository concertSeatRepository,
                                BookingRepository bookingRepository, ArtistRepository artistRepository,
                                ConcertArtistRepository concertArtistRepository, ConcertService concertService,
-                               LineupReader lineupReader, ConcertEvents events, Clock clock) {
+                               ConcertNoticeService noticeService, LineupReader lineupReader, ConcertEvents events, Clock clock) {
         this.venueRepository = venueRepository;
         this.concertRepository = concertRepository;
         this.sessionRepository = sessionRepository;
@@ -75,6 +85,7 @@ public class ConcertAdminService {
         this.artistRepository = artistRepository;
         this.concertArtistRepository = concertArtistRepository;
         this.concertService = concertService;
+        this.noticeService = noticeService;
         this.lineupReader = lineupReader;
         this.events = events;
         this.clock = clock;
@@ -182,6 +193,40 @@ public class ConcertAdminService {
         return concertService.get(id);
     }
 
+    /**
+     * 회차 취소, 연기 - 판매를 멈추고 공지를 저장합니다. 예매 환불은 정리 작업(30초)이 마감, 입장 여부와 상관없이 하고,
+     * 알림(환불받은 예매자 + 라인업 팔로워)은 그 회차 환불이 모두 끝난 뒤 보냅니다. 남은 회차가 없으면 공연 전체가 판매 종료.
+     * 연기는 이어서 공연 수정(sessions)으로 새 회차를 더하고 필요하면 예매 오픈 시각을 바꿉니다
+     *
+     * @param concertId 공연 ID
+     * @param sessionId 취소할 회차 ID
+     * @param r 사유(취소, 연기)와 공지
+     */
+    @Transactional
+    public SessionCancelView cancelSession(long concertId, long sessionId, SessionCancelRequest r) {
+        ConcertEntity c = concertRepository.findById(concertId).orElseThrow(() -> new GeneralException(CommonErrorCode.NOT_FOUND));
+        List<ConcertSessionEntity> sessions = sessionRepository.findByConcertIdOrderByStartsAtAsc(concertId);
+        ConcertSessionEntity target = sessions.stream().filter(s -> s.getId() == sessionId).findFirst()
+                .orElseThrow(() -> new GeneralException(SessionErrorCode.SESSION_NOT_FOUND));
+        if (target.isCancelled()) throw new GeneralException(SessionErrorCode.SESSION_CANCELLED);
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        ConcertNoticeEntity.Kind kind = r.reason() == SessionCancelRequest.Reason.CANCEL
+                ? ConcertNoticeEntity.Kind.CANCEL : ConcertNoticeEntity.Kind.SCHEDULE;
+        ConcertNoticeEntity notice = noticeService.saveWithoutAlert(concertId, kind, r.title().strip(), r.body().strip() + REFUND_NOTE);
+        target.cancel(now, notice.getId());
+        followLiveSessions(c, sessions, now);
+        int open = bookingRepository.countOpenBySession(sessionId);
+        log.info("concert_session_cancelled concertId={} sessionId={} reason={} noticeId={} openBookings={} concertCancelled={}",
+                concertId, sessionId, r.reason(), notice.getId(), open, c.getCancelledAt() != null);
+        return new SessionCancelView(sessionId, now, notice.getId(), open, c.getCancelledAt() != null);
+    }
+
+    /** 취소되지 않은 회차로 공연의 첫, 마지막 회차 시작을 맞춥니다 - 하나도 없으면 공연 전체 판매 종료 */
+    private static void followLiveSessions(ConcertEntity c, List<ConcertSessionEntity> sessions, OffsetDateTime now) {
+        List<OffsetDateTime> live = sessions.stream().filter(s -> !s.isCancelled()).map(ConcertSessionEntity::getStartsAt).sorted().toList();
+        c.followLiveSessions(live.isEmpty() ? null : live.get(0), live.isEmpty() ? null : live.get(live.size() - 1), now);
+    }
+
     /** 중복 없음, SOLO 는 1명, 전부 artist 복제에 있어야 합니다 (Catalog artist.updated 가 아직 안 온 아티스트는 400) - 요청 순서대로 */
     private List<ArtistEntity> lineup(ConcertEntity.Type type, List<Long> artistIds) {
         if (new HashSet<>(artistIds).size() != artistIds.size()) throw invalid("라인업에 같은 아티스트가 두 번 있습니다");
@@ -216,6 +261,7 @@ public class ConcertAdminService {
     private void rescheduleOnlySession(ConcertEntity c, OffsetDateTime startsAt, OffsetDateTime now) {
         List<ConcertSessionEntity> sessions = sessionRepository.findByConcertIdOrderByStartsAtAsc(c.getId());
         if (sessions.size() != 1) throw invalid("회차가 여럿인 공연은 sessions 로 바꿉니다");
+        if (sessions.get(0).isCancelled()) throw new GeneralException(SessionErrorCode.SESSION_CANCELLED);   // 연기는 새 회차를 더함
         sessions.get(0).reschedule(startsAt);
         c.schedule(startsAt, startsAt, now);
     }
@@ -223,9 +269,10 @@ public class ConcertAdminService {
     /**
      * 회차 목록을 교체합니다. 기존 회차는 시각을 바꾸고 새 회차는 기존 좌석 가격을 복사합니다.
      * 예매 이력이 있는 회차는 삭제하지 않으며 동일 시각 제약은 커밋 때 검사합니다.
+     * 취소한 회차는 시각을 바꿀 수 없고 (연기는 새 회차로), 공연의 첫, 마지막 회차 시작은 취소되지 않은 회차로 맞춥니다.
      */
     private void replaceSessions(ConcertEntity c, List<SessionRequest> wanted, OffsetDateTime now) {
-        List<OffsetDateTime> times = sortedDistinct(wanted);
+        sortedDistinct(wanted);   // 같은 시각이 두 번이면 400
         Map<Long, ConcertSessionEntity> current = sessionRepository.findByConcertIdOrderByStartsAtAsc(c.getId()).stream()
                 .collect(Collectors.toMap(ConcertSessionEntity::getId, Function.identity()));
         List<Long> keptIds = wanted.stream().map(SessionRequest::id).filter(Objects::nonNull).toList();
@@ -240,11 +287,18 @@ public class ConcertAdminService {
             }
         }
         for (SessionRequest w : wanted) {
-            if (w.id() != null) current.get(w.id()).reschedule(w.startsAt());
+            if (w.id() == null) continue;
+            ConcertSessionEntity s = current.get(w.id());
+            if (s.isCancelled() && !s.getStartsAt().isEqual(w.startsAt())) {
+                throw new GeneralException(SessionErrorCode.SESSION_CANCELLED).with("sessionId", s.getId());
+            }
+            s.reschedule(w.startsAt());
         }
+        List<ConcertSessionEntity> after = new ArrayList<>(current.values().stream().filter(s -> kept.contains(s.getId())).toList());
         for (SessionRequest w : wanted) {
             if (w.id() != null) continue;
             ConcertSessionEntity added = sessionRepository.save(new ConcertSessionEntity(c.getId(), w.startsAt()));
+            after.add(added);
             int seats = concertSeatRepository.copySeats(c.getId(), added.getId());
             log.info("concert_session_added concertId={} sessionId={} seats={}", c.getId(), added.getId(), seats);
         }
@@ -253,7 +307,7 @@ public class ConcertAdminService {
             sessionRepository.delete(s);
             log.info("concert_session_removed concertId={} sessionId={}", c.getId(), s.getId());
         }
-        c.schedule(times.get(0), times.get(times.size() - 1), now);
+        followLiveSessions(c, after, now);
     }
 
     private static void checkTimes(OffsetDateTime startsAt, OffsetDateTime endsAt, OffsetDateTime bookingOpenAt) {

@@ -78,6 +78,9 @@ public class ConcertEntity {
     @JdbcTypeCode(SqlTypes.ARRAY)
     private List<String> imageUrls = List.of();
 
+    /** 모든 회차가 취소된 시각 - 판매 종료로 보입니다 (새 회차를 더하면 null) */
+    private OffsetDateTime cancelledAt;
+
     private OffsetDateTime updatedAt;
 
     protected ConcertEntity() {}
@@ -138,17 +141,39 @@ public class ConcertEntity {
         this.updatedAt = now;
     }
 
-    /** 마지막 회차 시작 이후 CLOSED, 오픈 시각 전(또는 미정) SCHEDULED, 그 사이 ON_SALE (회차 하나하나의 마감은 회차 시작) */
+    /**
+     * 회차 취소 뒤 남은 회차에 맞춥니다 - 남은 회차가 없으면 공연 취소(판매 종료), 있으면 첫, 마지막 회차 시작을 옮겨 둡니다
+     *
+     * @param liveFirst 취소되지 않은 첫 회차 시작 (없으면 null)
+     * @param liveLast 취소되지 않은 마지막 회차 시작 (없으면 null)
+     * @param now 지금
+     */
+    public void followLiveSessions(OffsetDateTime liveFirst, OffsetDateTime liveLast, OffsetDateTime now) {
+        if (liveFirst == null) {
+            if (this.cancelledAt == null) this.cancelledAt = now;
+            this.updatedAt = now;
+            return;
+        }
+        this.cancelledAt = null;
+        schedule(liveFirst, liveLast, now);
+    }
+
+    /** 마지막 회차 시작 이후, 또는 모든 회차가 취소되면 CLOSED, 오픈 시각 전(또는 미정) SCHEDULED, 그 사이 ON_SALE (회차 하나하나의 마감은 회차 시작) */
     public SaleStatus saleStatus(OffsetDateTime now) {
-        return saleStatus(lastStartsAt, bookingOpenAt, now);
+        return saleStatus(lastStartsAt, bookingOpenAt, cancelledAt, now);
     }
 
     /**
      * 캐시에 둔 공연 값으로도 같은 규칙 - 캐시가 몇 초 묵어도 판매 상태는 요청 시각으로 계산합니다.
-     * closesAt = 판매가 끝나는 시각 - 공연이면 마지막 회차 시작, 회차 하나면 그 회차 시작
+     *
+     * @param closesAt 판매가 끝나는 시각 - 공연이면 마지막 회차 시작, 회차 하나면 그 회차 시작
+     * @param bookingOpenAt 예매 오픈 시각 (미정이면 null)
+     * @param cancelledAt 공연, 회차 취소 시각 (아니면 null) - 있으면 CLOSED
+     * @param now 요청 시각
      */
-    public static SaleStatus saleStatus(OffsetDateTime closesAt, OffsetDateTime bookingOpenAt, OffsetDateTime now) {
-        if (!now.isBefore(closesAt)) return SaleStatus.CLOSED;
+    public static SaleStatus saleStatus(OffsetDateTime closesAt, OffsetDateTime bookingOpenAt, OffsetDateTime cancelledAt,
+                                        OffsetDateTime now) {
+        if (cancelledAt != null || !now.isBefore(closesAt)) return SaleStatus.CLOSED;
         if (bookingOpenAt == null || now.isBefore(bookingOpenAt)) return SaleStatus.SCHEDULED;
         return SaleStatus.ON_SALE;
     }
@@ -172,4 +197,5 @@ public class ConcertEntity {
     public String getRequirements() { return requirements; }
     public String getPosterUrl() { return posterUrl; }
     public List<String> getImageUrls() { return imageUrls; }
+    public OffsetDateTime getCancelledAt() { return cancelledAt; }
 }
