@@ -5,9 +5,11 @@ import com.indie.concert.domain.concert.dto.request.ConcertUpdateRequest;
 import com.indie.concert.domain.concert.dto.request.LineupRequest;
 import com.indie.concert.domain.concert.dto.request.NoticeCreateRequest;
 import com.indie.concert.domain.concert.dto.request.NoticeUpdateRequest;
+import com.indie.concert.domain.concert.dto.request.SessionCancelRequest;
 import com.indie.concert.domain.concert.dto.request.VenueCreateRequest;
 import com.indie.concert.domain.concert.dto.response.ConcertDetail;
 import com.indie.concert.domain.concert.dto.response.NoticeView;
+import com.indie.concert.domain.concert.dto.response.SessionCancelView;
 import com.indie.concert.domain.concert.dto.response.VenueView;
 import com.indie.concert.domain.concert.service.ConcertAdminService;
 import com.indie.concert.domain.concert.service.ConcertNoticeService;
@@ -77,6 +79,20 @@ public class InternalAdminConcertController {
     @PutMapping("/internal/admin/concerts/{concertId}/lineup")
     public ApiResponse<ConcertDetail> replaceLineup(@PathVariable @Positive long concertId, @Valid @RequestBody LineupRequest request) {
         return ApiResponse.onSuccess(concertAdminService.replaceLineup(concertId, request.artistIds()));
+    }
+
+    /**
+     * 회차를 취소하거나 연기합니다 - 판매를 멈추고 공지를 저장합니다. 환불과 알림은 정리 작업이 이어서 합니다 (환불 -> 알림).
+     * Studio -> Concert, 관리자 화면의 회차 취소, 연기 버튼
+     *
+     * @param concertId 공연 ID
+     * @param sessionId 취소할 회차 ID
+     * @param request 사유(취소, 연기)와 공지 제목, 내용
+     */
+    @PostMapping("/internal/admin/concerts/{concertId}/sessions/{sessionId}/cancel")
+    public ApiResponse<SessionCancelView> cancelSession(@PathVariable @Positive long concertId, @PathVariable @Positive long sessionId,
+                                                        @Valid @RequestBody SessionCancelRequest request) {
+        return ApiResponse.onSuccess(concertAdminService.cancelSession(concertId, sessionId, request));
     }
 
     // ── 공연 변경 공지 - 새 공지만 알림 (라인업 팔로워 + 확정 예매자) ──

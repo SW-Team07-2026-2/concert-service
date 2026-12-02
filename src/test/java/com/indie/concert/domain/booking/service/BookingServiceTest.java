@@ -188,6 +188,8 @@ class BookingServiceTest {
         BookingEntity booking = mock(BookingEntity.class);
         when(booking.getStatus()).thenReturn(BookingEntity.Status.CONFIRMED);
         when(booking.getCheckedInAt()).thenReturn(NOW_AT.minusMinutes(5));
+        when(booking.getSessionId()).thenReturn(SESSION);
+        sessionAt(NOW_AT.plusDays(3));                                  // 취소하지 않은 회차
         when(bookings.findByIdAndUserId(9L, 3L)).thenReturn(Optional.of(booking));
 
         assertThatThrownBy(() -> service.cancel(3L, 9L))
@@ -660,6 +662,120 @@ class BookingServiceTest {
         verify(bookings, never()).cancel(anyLong());
     }
 
+    // ── 회차 취소, 연기 (TOS v5 제9조)
+
+    /** 확정 예매 - 24시간 마감, 입장 여부와 상관없이 전액 환불 (Payment 환불 -> CANCELLED, 좌석 반환, booking.cancelled) */
+    @Test
+    void cancelledSessionRefundsConfirmedBookingRegardlessOfDeadline() {
+        BookingEntity paid = confirmed(6L, null);
+        when(paid.getCheckedInAt()).thenReturn(NOW_AT.minusMinutes(10));
+        cancelledSessionAt(NOW_AT.plusHours(1));
+        when(bookings.findOpenInCancelledSessions(200)).thenReturn(List.of(6L));
+        when(bookings.lockStatus(6L)).thenReturn("CONFIRMED");
+        when(bookings.cancel(6L)).thenReturn(1);
+        ConcertEntity concert = concert();
+        when(concerts.findById(anyLong())).thenReturn(Optional.of(concert));
+
+        service.retryCancelledSessions(200);
+
+        InOrder order = inOrder(payment, bookings, seats, events);
+        order.verify(payment).cancel(6L, "SESSION_CANCELLED", true);
+        order.verify(bookings).cancel(6L);
+        order.verify(seats).releaseBooking(6L);
+        order.verify(events).bookingCancelled(any(), any(), any(), any(), anyInt(), any());
+    }
+
+    /** 결제 전 선점 - 만료 정리와 같은 순서 (Payment 먼저 -> EXPIRED, 좌석 반환), 환불 호출 없음 */
+    @Test
+    void cancelledSessionSettlesPendingHoldFirst() {
+        BookingEntity hold = pending(5L, NOW_AT.plusMinutes(5));
+        cancelledSessionAt(NOW_AT.plusDays(3));
+        when(bookings.findOpenInCancelledSessions(200)).thenReturn(List.of(5L));
+        when(bookings.findById(5L)).thenReturn(Optional.of(hold));
+        when(payment.cancel(5L, "SESSION_CANCELLED", false)).thenReturn("CANCELLED");
+        when(bookings.expire(5L)).thenReturn(1);
+        when(hold.getStatus()).thenReturn(BookingEntity.Status.PENDING, BookingEntity.Status.EXPIRED);
+
+        service.retryCancelledSessions(200);
+
+        verify(bookings).expire(5L);
+        verify(seats).releaseBooking(5L);
+        verify(payment, never()).cancel(5L, "SESSION_CANCELLED", true);
+    }
+
+    /** Payment 불통 - 예외 없이 멈춤, 다음 주기에 이어서 */
+    @Test
+    void cancelledSessionRefundPausesWhilePaymentIsDown() {
+        confirmed(6L, null);
+        cancelledSessionAt(NOW_AT.plusDays(3));
+        when(bookings.findOpenInCancelledSessions(200)).thenReturn(List.of(6L, 7L));
+        when(payment.cancel(anyLong(), anyString(), anyBoolean())).thenThrow(new PaymentClient.Unavailable("cancel", new RuntimeException("down")));
+
+        service.retryCancelledSessions(200);
+
+        verify(payment, times(1)).cancel(anyLong(), anyString(), anyBoolean());
+        verify(bookings, never()).cancel(anyLong());
+        verify(seats, never()).releaseBooking(anyLong());
+    }
+
+    /** 탈퇴가 24시간 이내여도 회차가 취소됐으면 환불 (몰수하지 않음) */
+    @Test
+    void withdrawnBookingInCancelledSessionIsRefunded() {
+        confirmed(6L, NOW_AT);
+        cancelledSessionAt(NOW_AT.plusHours(2));
+        when(bookings.findWithdrawnIds(3L)).thenReturn(List.of(6L));
+        when(bookings.lockStatus(6L)).thenReturn("CONFIRMED");
+        when(bookings.cancel(6L)).thenReturn(1);
+        ConcertEntity concert = concert();
+        when(concerts.findById(anyLong())).thenReturn(Optional.of(concert));
+
+        service.releaseWithdrawn(3L);
+
+        verify(payment).cancel(6L, "USER_WITHDRAWN", true);
+        verify(bookings, never()).forfeit(anyLong());
+    }
+
+    /** 회원 본인 취소도 취소된 회차면 마감(24시간), 입장과 상관없이 전액 환불 */
+    @Test
+    void userCancelInCancelledSessionIgnoresDeadline() {
+        BookingEntity paid = confirmed(6L, null);
+        when(paid.getCheckedInAt()).thenReturn(NOW_AT.minusMinutes(10));
+        when(bookings.findByIdAndUserId(6L, 3L)).thenReturn(Optional.of(paid));
+        cancelledSessionAt(NOW_AT.plusHours(1));
+        when(bookings.lockStatus(6L)).thenReturn("CONFIRMED");
+        when(bookings.cancel(6L)).thenReturn(1);
+        ConcertEntity concert = concert();
+        when(concerts.findById(anyLong())).thenReturn(Optional.of(concert));
+
+        try { service.cancel(3L, 6L); } catch (RuntimeException ignored) { }   // 응답 조립(get)은 이 테스트의 대상 아님
+
+        verify(payment).cancel(6L, "USER_CANCEL", true);
+        verify(bookings).cancel(6L);
+    }
+
+    /** 취소된 회차는 새 선점 불가 */
+    @Test
+    void cancelledSessionRejectsNewHold() {
+        selectable(77L);
+        cancelledSessionAt(NOW_AT.plusDays(3));
+
+        assertThatThrownBy(() -> service.create(1L, 3L, "token", List.of(77L)))
+                .extracting(e -> ((GeneralException) e).getErrorCode().getCode()).isEqualTo("SESSION_CANCELLED");
+        verify(bookings, never()).save(any());
+    }
+
+    /** 취소된 회차의 선점은 결제 승인을 시작하지 않습니다 (토스 호출 없음) */
+    @Test
+    void cancelledSessionRejectsPayment() {
+        payable(9L, 77L, NOW_AT.plusMinutes(5));
+        cancelledSessionAt(NOW_AT.plusDays(3));
+
+        assertThatThrownBy(() -> service.pay(3L, 9L, "pk-9", 55000, null))
+                .extracting(e -> ((GeneralException) e).getErrorCode().getCode()).isEqualTo("SESSION_CANCELLED");
+        verify(bookings, never()).markPaying(anyLong());
+        verify(payment, never()).confirm(anyLong(), anyLong(), anyString(), anyInt(), any());
+    }
+
     // ── 회차
 
     /** 예매 하나 = 회차 하나 - 다른 회차 좌석이 섞이면 400 */
@@ -770,6 +886,13 @@ class BookingServiceTest {
 
     private void sessionAt(OffsetDateTime startsAt) {
         when(sessions.findById(SESSION)).thenReturn(Optional.of(new ConcertSessionEntity(1L, startsAt)));
+    }
+
+    /** 취소, 연기한 회차 (공지 99) */
+    private void cancelledSessionAt(OffsetDateTime startsAt) {
+        ConcertSessionEntity session = new ConcertSessionEntity(1L, startsAt);
+        session.cancel(NOW_AT.minusMinutes(1), 99L);
+        when(sessions.findById(SESSION)).thenReturn(Optional.of(session));
     }
 
     private static ConcertEntity concert() {

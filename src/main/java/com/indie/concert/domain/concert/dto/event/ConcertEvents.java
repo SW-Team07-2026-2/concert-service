@@ -7,6 +7,7 @@ import com.indie.concert.domain.concert.entity.VenueEntity;
 import com.indie.concert.global.event.EventPublisher;
 import org.springframework.stereotype.Component;
 
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,13 +42,23 @@ public class ConcertEvents {
 
     public void noticePosted(ConcertEntity c, VenueEntity venue, ConcertNoticeEntity notice, List<Long> artistIds,
                              List<Long> bookerUserIds) {
+        noticePosted(c, venue, notice, artistIds, bookerUserIds, c.getStartsAt());
+    }
+
+    /**
+     * 회차 취소 공지 - 알림의 공연 시각은 취소한 회차의 시각
+     *
+     * @param startsAt 알림에 보일 공연 시각
+     */
+    public void noticePosted(ConcertEntity c, VenueEntity venue, ConcertNoticeEntity notice, List<Long> artistIds,
+                             List<Long> bookerUserIds, OffsetDateTime startsAt) {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("concertId", c.getId());
         p.put("noticeId", notice.getId());
         p.put("kind", notice.getKind().name());
         p.put("noticeTitle", notice.getTitle());
         p.put("title", c.getTitle());
-        p.put("startsAt", c.getStartsAt().toString());
+        p.put("startsAt", startsAt.toString());
         p.put("venueName", venue.getName());
         p.put("artistIds", artistIds);
         p.put("bookerUserIds", bookerUserIds);

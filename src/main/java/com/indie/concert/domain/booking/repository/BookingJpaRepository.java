@@ -106,6 +106,26 @@ public interface BookingJpaRepository extends JpaRepository<BookingEntity, Long>
 
     @Override
     @Query(value = """
+            SELECT b.id FROM booking b JOIN concert_session s ON s.id = b.session_id
+            WHERE s.cancelled_at IS NOT NULL AND b.status IN ('PENDING', 'CONFIRMED')
+            ORDER BY b.id LIMIT :limit
+            """, nativeQuery = true)
+    List<Long> findOpenInCancelledSessions(@Param("limit") int limit);
+
+    @Override
+    @Query(value = "SELECT COUNT(*) FROM booking WHERE session_id = :sessionId AND status IN ('PENDING', 'CONFIRMED')",
+            nativeQuery = true)
+    int countOpenBySession(@Param("sessionId") long sessionId);
+
+    @Override
+    @Query(value = """
+            SELECT DISTINCT user_id FROM booking
+            WHERE session_id = :sessionId AND status = 'CANCELLED' AND withdrawn_at IS NULL ORDER BY user_id
+            """, nativeQuery = true)
+    List<Long> findCancelledUserIdsBySession(@Param("sessionId") long sessionId);
+
+    @Override
+    @Query(value = """
             SELECT id FROM booking
             WHERE status = 'PENDING' AND paying_at IS NULL AND hold_expires_at < now()
             ORDER BY hold_expires_at LIMIT :limit

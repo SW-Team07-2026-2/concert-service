@@ -122,6 +122,7 @@ public class BookingService {
         long sessionId = seats.get(0).getSessionId();
         if (seats.stream().anyMatch(s -> s.getSessionId() != sessionId)) throw new GeneralException(SeatErrorCode.SEAT_SESSION_MISMATCH);
         ConcertSessionEntity session = sessionRepository.findById(sessionId).orElseThrow();
+        if (session.isCancelled()) throw new GeneralException(SessionErrorCode.SESSION_CANCELLED);
         if (!OffsetDateTime.now(clock).isBefore(session.getStartsAt())) throw new GeneralException(SessionErrorCode.SESSION_CLOSED);
         int amount = seats.stream().mapToInt(ConcertSeatEntity::getPrice).sum();
         Optional<BookingCreated> kept = keepOrClear(bookingRepository.findActive(concertId, userId), sessionId, ids);
@@ -157,7 +158,10 @@ public class BookingService {
      * @param forceDecline 로컬 테스트용 PG 강제 거절 코드
      */
     public BookingPaid pay(long userId, long bookingId, String paymentKey, int amount, String forceDecline) {
-        rejectClosed(bookingRepository.findByIdAndUserId(bookingId, userId).orElseThrow(() -> new GeneralException(CommonErrorCode.NOT_FOUND)));
+        BookingEntity booking = bookingRepository.findByIdAndUserId(bookingId, userId)
+                .orElseThrow(() -> new GeneralException(CommonErrorCode.NOT_FOUND));
+        rejectClosed(booking);
+        if (sessionCancelled(booking)) throw new GeneralException(SessionErrorCode.SESSION_CANCELLED);   // 취소된 회차는 새 결제를 받지 않음 (토스 호출 전)
         Boolean started = tx.execute(s -> {
             // booking 먼저 잠급니다 - 확정, 반환(booking -> seat)과 같은 순서라 같은 예매에 결제와 취소가 동시에 와도 교착이 없습니다
             if (bookingRepository.markPaying(bookingId) == 0) return false;
@@ -273,6 +277,7 @@ public class BookingService {
         switch (b.getStatus()) {
             case CANCELLED, EXPIRED -> throw notCancellable("이미 취소된 예매입니다");
             case CONFIRMED -> {
+                if (sessionCancelled(b)) break;   // 취소, 연기한 회차 - 마감, 입장과 상관없이 전액 환불 (정리 작업과 겹쳐도 Payment 가 한 번만 환불)
                 if (b.getCheckedInAt() != null) throw notCancellable("입장한 예매는 취소할 수 없습니다");   // 마감(24시간 전)을 줄여도 입장 뒤 환불은 막음
                 if (!OffsetDateTime.now(clock).isBefore(cancelDeadline(b))) {
                     throw notCancellable("공연 " + props.cancelDeadlineHours() + "시간 전까지만 취소할 수 있습니다");
@@ -354,7 +359,7 @@ public class BookingService {
             b = bookingRepository.findById(bookingId).orElseThrow();   // 승인돼 있었으면 확정됨 -> 아래 규칙으로
         }
         if (b.getStatus() != BookingEntity.Status.CONFIRMED) return true;
-        if (b.getWithdrawnAt().isBefore(cancelDeadline(b))) {
+        if (b.getWithdrawnAt().isBefore(cancelDeadline(b)) || sessionCancelled(b)) {   // 취소된 회차는 마감과 상관없이 환불
             try {
                 paymentClient.cancel(bookingId, "USER_WITHDRAWN", true);
             } catch (PaymentClient.Unavailable e) {
@@ -368,6 +373,37 @@ public class BookingService {
         if (Boolean.TRUE.equals(tx.execute(s -> bookingRepository.forfeit(bookingId) == 1))) {
             log.info("booking_withdrawn_forfeited bookingId={}", bookingId);
         }
+        return true;
+    }
+
+    /**
+     * 회차 취소, 연기 정리 - 30초마다 (BookingExpiryJob). 취소된 회차의 예매를 전부 닫습니다.
+     * 결제 전 선점은 Payment 를 먼저 끝내고(승인돼 있었으면 확정) 확정 예매는 마감(24시간 전), 입장 여부와 상관없이 전액 환불합니다.
+     *
+     * @param batch 한 번에 처리할 최대 예매 수
+     */
+    public void retryCancelledSessions(int batch) {
+        for (Long bookingId : bookingRepository.findOpenInCancelledSessions(batch)) {
+            if (!settleCancelled(bookingId)) return;   // Payment 불통 - 살아나면 다음 주기에 이어서
+        }
+    }
+
+    /** false = Payment 응답 없음 (결과를 모름) - 그대로 두고 다음에 다시 */
+    private boolean settleCancelled(long bookingId) {
+        BookingEntity b = bookingRepository.findById(bookingId).orElseThrow();
+        if (b.getStatus() == BookingEntity.Status.PENDING) {
+            if (!settle(bookingId, "SESSION_CANCELLED")) return false;
+            b = bookingRepository.findById(bookingId).orElseThrow();   // 승인돼 있었으면 확정됨 -> 아래에서 환불
+        }
+        if (b.getStatus() != BookingEntity.Status.CONFIRMED) return true;
+        try {
+            paymentClient.cancel(bookingId, "SESSION_CANCELLED", true);
+        } catch (PaymentClient.Unavailable e) {
+            log.warn("booking_session_cancel_refund_paused bookingId={} error={}", bookingId, e.getMessage());
+            return false;
+        }
+        release(bookingId, false);
+        log.info("booking_session_cancel_refunded bookingId={}", bookingId);
         return true;
     }
 
@@ -528,6 +564,10 @@ public class BookingService {
 
     private OffsetDateTime sessionStartsAt(BookingEntity b) {
         return sessionRepository.findById(b.getSessionId()).orElseThrow().getStartsAt();
+    }
+
+    private boolean sessionCancelled(BookingEntity b) {
+        return sessionRepository.findById(b.getSessionId()).orElseThrow().isCancelled();
     }
 
     /** 서버 마감 전인가 (DB now()) */

@@ -4,6 +4,10 @@ import com.indie.concert.domain.concert.entity.ConcertNoticeEntity;
 import com.indie.concert.domain.concert.dto.response.NoticeView;
 import com.indie.concert.domain.concert.dto.request.NoticeUpdateRequest;
 import com.indie.concert.domain.concert.dto.request.NoticeCreateRequest;
+import com.indie.concert.domain.concert.dto.request.SessionCancelRequest;
+import com.indie.concert.domain.concert.dto.request.SessionRequest;
+import com.indie.concert.domain.concert.dto.response.SessionCancelView;
+import com.indie.concert.domain.concert.dto.response.SessionView;
 import com.indie.concert.domain.concert.service.ConcertNoticeService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.indie.concert.domain.seat.entity.ConcertSeatEntity;
@@ -575,12 +579,71 @@ class ConcertSchemaTest {
         assertThat(event.get("bookerUserIds").toString()).isEqualTo("[7001,7003]");            // 취소한 예매자는 빼고
         assertThat(notices.list(id)).extracting(NoticeView::id).containsExactly(second.id(), first.id());
         assertThat(notices.list(id).get(1).body()).isEqualTo("19시 → 18시 30분");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox WHERE event_type = 'concert.notice_posted'", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox WHERE event_type = 'concert.notice_posted' "
+                + "AND (payload ->> 'concertId')::bigint = ?", Integer.class, id)).isEqualTo(2);   // 이 공연 것만 (다른 테스트의 공지와 섞이지 않게)
 
         notices.delete(id, second.id());
         assertThat(notices.list(id)).extracting(NoticeView::id).containsExactly(first.id());
         assertThatThrownBy(() -> notices.delete(id + 999, first.id())).isInstanceOf(GeneralException.class);   // 다른 공연의 공지 아님
         assertThatThrownBy(() -> notices.update(id, first.id(), new NoticeUpdateRequest(null, "  ", null))).isInstanceOf(GeneralException.class);
+    }
+
+    /** 회차 취소, 연기 - 판매 종료, 공지는 바로 저장, 알림은 열린 예매가 모두 닫힌 뒤 한 번 (환불받은 예매자 + 라인업 팔로워) */
+    @Test
+    void sessionCancelStopsSaleAndAnnouncesAfterRefunds() throws Exception {
+        long a1 = artist(151, "실리카겔", "INDIE_ROCK");
+        ConcertDetail created = admin.create(festival(venue("취소홀"), "취소 페스티벌", List.of(a1)));
+        long id = created.id();
+        long session = sessionOf(id);
+        long paid = jdbc.queryForObject("INSERT INTO booking (user_id, concert_id, session_id, status, total_price, created_at) "
+                + "VALUES (7101, ?, ?, 'CONFIRMED', 55000, now()) RETURNING id", Long.class, id, session);
+        long hold = jdbc.queryForObject("INSERT INTO booking (user_id, concert_id, session_id, status, total_price, created_at) "
+                + "VALUES (7102, ?, ?, 'PENDING', 55000, now()) RETURNING id", Long.class, id, session);
+        jdbc.update("INSERT INTO booking (user_id, concert_id, session_id, status, total_price, created_at) "
+                + "VALUES (7103, ?, ?, 'CANCELLED', 55000, now())", id, session);
+        int before = jdbc.queryForObject("SELECT count(*) FROM outbox WHERE event_type = 'concert.notice_posted'", Integer.class);
+
+        SessionCancelView view = admin.cancelSession(id, session,
+                new SessionCancelRequest(SessionCancelRequest.Reason.CANCEL, " 공연 취소 ", "아티스트 사정으로 취소합니다"));
+
+        assertThat(view.openBookings()).isEqualTo(2);
+        assertThat(view.concertCancelled()).isTrue();
+        ConcertDetail detail = concertService.get(id);
+        assertThat(detail.saleStatus()).isEqualTo("CLOSED");
+        assertThat(detail.cancelledAt()).isNotNull();
+        assertThat(detail.sessions()).extracting(SessionView::saleStatus).containsExactly("CLOSED");
+        assertThat(notices.list(id).get(0).body()).startsWith("아티스트 사정으로 취소합니다").contains("전액");   // 공지는 바로 보임
+        assertThat(bookingRepository.findOpenInCancelledSessions(100)).contains(paid, hold);
+        assertThatThrownBy(() -> admin.cancelSession(id, session,
+                new SessionCancelRequest(SessionCancelRequest.Reason.CANCEL, "다시", "다시"))).isInstanceOf(GeneralException.class);
+
+        notices.announceCancelledSessions();   // 환불 전 - 알림 없음
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox WHERE event_type = 'concert.notice_posted'", Integer.class)).isEqualTo(before);
+
+        jdbc.update("UPDATE booking SET status = 'CANCELLED' WHERE id = ?", paid);   // 정리 작업이 환불, 만료한 상태
+        jdbc.update("UPDATE booking SET status = 'EXPIRED' WHERE id = ?", hold);
+        notices.announceCancelledSessions();
+        notices.announceCancelledSessions();   // 두 번 불러도 한 번만
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox WHERE event_type = 'concert.notice_posted'", Integer.class)).isEqualTo(before + 1);
+        var event = lastEvent("concert.notice_posted");
+        assertThat(event.get("kind").asText()).isEqualTo("CANCEL");
+        assertThat(event.get("noticeId").asLong()).isEqualTo(view.noticeId());
+        assertThat(event.get("bookerUserIds").toString()).isEqualTo("[7101,7103]");   // 결제 전 선점(만료)은 빼고
+        assertThat(event.get("artistIds").toString()).isEqualTo("[" + a1 + "]");
+        assertThat(OffsetDateTime.parse(event.get("startsAt").asText()))                       // 알림의 공연 시각 = 취소한 회차
+                .isAtSameInstantAs(jdbc.queryForObject("SELECT starts_at FROM concert_session WHERE id = ?", OffsetDateTime.class, session));
+
+        // 연기 - 새 회차를 더하면 다시 판매, 취소한 회차의 시각은 바꿀 수 없음
+        OffsetDateTime later = created.startsAt().plusDays(30);
+        assertThatThrownBy(() -> admin.update(id, new ConcertUpdateRequest(null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, List.of(new SessionRequest(session, later))))).isInstanceOf(GeneralException.class);
+        ConcertDetail postponed = admin.update(id, new ConcertUpdateRequest(null, null, null, null, later.plusHours(8), null, null, null,
+                null, null, null, null, null, null, List.of(new SessionRequest(session, created.startsAt()), new SessionRequest(null, later))));
+        assertThat(postponed.cancelledAt()).isNull();
+        assertThat(postponed.startsAt()).isEqualTo(later);
+        assertThat(postponed.saleStatus()).isEqualTo("SCHEDULED");                               // 오픈 시각(20일 뒤) 전
+        assertThat(postponed.sessions()).extracting(SessionView::saleStatus).containsExactly("CLOSED", "SCHEDULED");
     }
 
     /** 단독 공연 장르 = 아티스트 장르 - artist.updated 로 같이 바뀌고 페스티벌은 그대로, 옛 이벤트는 무시 */

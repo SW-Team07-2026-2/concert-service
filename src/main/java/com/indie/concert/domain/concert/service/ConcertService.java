@@ -159,8 +159,9 @@ public class ConcertService {
     public ConcertDetail getPublic(long id) {
         ConcertDetail d = details.get(id, this::get);
         OffsetDateTime now = OffsetDateTime.now(clock);
-        return d.withSaleStatus(ConcertEntity.saleStatus(d.lastStartsAt(), d.bookingOpenAt(), now).name(), d.sessions().stream()
-                .map(s -> s.withSaleStatus(ConcertEntity.saleStatus(s.startsAt(), d.bookingOpenAt(), now).name())).toList());
+        return d.withSaleStatus(ConcertEntity.saleStatus(d.lastStartsAt(), d.bookingOpenAt(), d.cancelledAt(), now).name(),
+                d.sessions().stream().map(s -> s.withSaleStatus(
+                        ConcertEntity.saleStatus(s.startsAt(), d.bookingOpenAt(), s.cancelledAt(), now).name())).toList());
     }
 
     /**
@@ -175,12 +176,13 @@ public class ConcertService {
         OffsetDateTime now = OffsetDateTime.now(clock);
         List<SessionView> sessions = sessionRepository.findByConcertIdOrderByStartsAtAsc(id).stream()
                 .map(s -> new SessionView(s.getId(), s.getStartsAt(),
-                        ConcertEntity.saleStatus(s.getStartsAt(), c.getBookingOpenAt(), now).name())).toList();
+                        ConcertEntity.saleStatus(s.getStartsAt(), c.getBookingOpenAt(), s.getCancelledAt(), now).name(),
+                        s.getCancelledAt())).toList();
         return new ConcertDetail(c.getId(), c.getTitle(), c.getType().name(), c.getGenre(), lineupReader.of(c.getId()),
                 c.getStartsAt(), c.getLastStartsAt(), c.getEndsAt(), c.getPrice(), c.saleStatus(now).name(),
                 c.getBookingOpenAt(), c.isQueueEnabled(), c.getMaxSeatsPerUser(),
                 new VenueView(v.getId(), v.getName(), v.getRegion().name(), v.getAddress(), v.getCapacity()),
-                c.getDescription(), c.getTerms(), c.getRequirements(), c.getPosterUrl(), c.getImageUrls(), sessions);
+                c.getDescription(), c.getTerms(), c.getRequirements(), c.getPosterUrl(), c.getImageUrls(), sessions, c.getCancelledAt());
     }
 
     /**
@@ -206,8 +208,9 @@ public class ConcertService {
         Map<LocalDate, List<ConcertSummary>> byDay = new TreeMap<>();
         for (ConcertSessionEntity session : sessionRepository.findByConcertIdInOrderByStartsAtAsc(concerts.keySet())) {
             if (session.getStartsAt().isBefore(from) || !session.getStartsAt().isBefore(to)) continue;
+            if (session.isCancelled()) continue;   // 취소, 연기한 회차는 달력에서 뺍니다 (연기는 새 회차로 보임)
             ConcertSummary c = byConcert.get(session.getConcertId());
-            String status = ConcertEntity.saleStatus(session.getStartsAt(), concerts.get(c.id()).getBookingOpenAt(), now).name();
+            String status = ConcertEntity.saleStatus(session.getStartsAt(), concerts.get(c.id()).getBookingOpenAt(), null, now).name();
             byDay.computeIfAbsent(session.getStartsAt().atZoneSameInstant(zone).toLocalDate(), d -> new ArrayList<>())
                     .add(new ConcertSummary(c.id(), c.title(), c.type(), c.genre(), c.artists(), session.getStartsAt(), c.lastStartsAt(),
                             session.getId(), c.price(), status, c.venue(), c.posterUrl()));

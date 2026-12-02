@@ -64,13 +64,13 @@ public class QueueService {
     private final Cache<Long, Seats> seats = Caffeine.newBuilder().expireAfterWrite(SNAPSHOT_TTL).maximumSize(1_000).build();
 
     /** 공연에서 대기열이 쓰는 값만 - JPA 엔티티를 스레드 사이에 공유하지 않게. 대기열은 공연에 하나, 마지막 회차 시작까지 */
-    private record Sale(boolean queueEnabled, OffsetDateTime lastStartsAt, OffsetDateTime bookingOpenAt) {
+    private record Sale(boolean queueEnabled, OffsetDateTime lastStartsAt, OffsetDateTime bookingOpenAt, OffsetDateTime cancelledAt) {
         static Sale of(ConcertEntity c) {
-            return new Sale(c.isQueueEnabled(), c.getLastStartsAt(), c.getBookingOpenAt());
+            return new Sale(c.isQueueEnabled(), c.getLastStartsAt(), c.getBookingOpenAt(), c.getCancelledAt());
         }
 
         ConcertEntity.SaleStatus status(OffsetDateTime now) {
-            return ConcertEntity.saleStatus(lastStartsAt, bookingOpenAt, now);
+            return ConcertEntity.saleStatus(lastStartsAt, bookingOpenAt, cancelledAt, now);
         }
     }
 
@@ -132,6 +132,7 @@ public class QueueService {
      */
     public QueueStatus status(long concertId, long userId) {
         Sale sale = queueSale(concertId);
+        if (sale.cancelledAt() != null) throw closed();   // 기다리는 중 모든 회차 취소 - 입장 처리가 멈추므로 409 QUEUE_CLOSED 로 조회를 끝냄
         try {
             if (!store.isReady(concertId) && !rebuild(concertId, sale.lastStartsAt(), false)) return degraded(concertId, userId);
             OptionalLong rank = store.rank(concertId, userId);

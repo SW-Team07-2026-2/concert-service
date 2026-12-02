@@ -48,7 +48,8 @@ public interface ConcertJpaRepository extends JpaRepository<ConcertEntity, Long>
     }
 
     @Override
-    @Query("select c from ConcertEntity c where c.queueEnabled = true and c.bookingOpenAt <= :now and c.lastStartsAt > :now")
+    @Query("select c from ConcertEntity c where c.queueEnabled = true and c.bookingOpenAt <= :now and c.lastStartsAt > :now"
+            + " and c.cancelledAt is null")
     List<ConcertEntity> findQueueActive(@Param("now") OffsetDateTime now);
 
     /** idx_concert_artist_artist 로 그 아티스트 공연만, genre 는 null 일 수 있어 타입을 적어 둡니다 */
@@ -137,16 +138,17 @@ public interface ConcertJpaRepository extends JpaRepository<ConcertEntity, Long>
         };
     }
 
-    /** 진행 현황 - ConcertEntity.saleStatus(now) 와 같은 기준 (마지막 회차 시작 이후 CLOSED, 오픈 전이나 미정 SCHEDULED, 그 사이 ON_SALE) */
+    /** 진행 현황 - ConcertEntity.saleStatus(now) 와 같은 기준 (마지막 회차 시작 이후나 공연 취소 CLOSED, 오픈 전이나 미정 SCHEDULED, 그 사이 ON_SALE) */
     private static Specification<ConcertEntity> saleStatusIn(Collection<ConcertEntity.SaleStatus> statuses, OffsetDateTime now) {
         if (statuses == null || statuses.isEmpty()) return null;
         return (root, query, cb) -> {
             Path<OffsetDateTime> starts = root.get("lastStartsAt");
             Path<OffsetDateTime> opens = root.get("bookingOpenAt");
+            Path<OffsetDateTime> cancelled = root.get("cancelledAt");
             return cb.or(statuses.stream().map(s -> switch (s) {
-                case CLOSED -> cb.lessThanOrEqualTo(starts, now);
-                case SCHEDULED -> cb.and(cb.greaterThan(starts, now), cb.or(cb.isNull(opens), cb.greaterThan(opens, now)));
-                case ON_SALE -> cb.and(cb.greaterThan(starts, now), cb.lessThanOrEqualTo(opens, now));
+                case CLOSED -> cb.or(cb.lessThanOrEqualTo(starts, now), cb.isNotNull(cancelled));
+                case SCHEDULED -> cb.and(cb.isNull(cancelled), cb.greaterThan(starts, now), cb.or(cb.isNull(opens), cb.greaterThan(opens, now)));
+                case ON_SALE -> cb.and(cb.isNull(cancelled), cb.greaterThan(starts, now), cb.lessThanOrEqualTo(opens, now));
             }).toArray(Predicate[]::new));
         };
     }

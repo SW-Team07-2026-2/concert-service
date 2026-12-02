@@ -38,6 +38,30 @@ class ConcertEntityTest {
         assertThat(concert(OPENS).saleStatus(STARTS)).isEqualTo(ConcertEntity.SaleStatus.CLOSED);
     }
 
+    /** 회차가 모두 취소되면 판매 종료 - 새 회차를 더하면 다시 판매 (연기) */
+    @Test
+    void closedWhenEverySessionIsCancelledAndReopenedByNewSession() {
+        ConcertEntity c = concert(OPENS);
+        c.followLiveSessions(null, null, OPENS.plusDays(1));
+
+        assertThat(c.getCancelledAt()).isEqualTo(OPENS.plusDays(1));
+        assertThat(c.saleStatus(OPENS.plusDays(2))).isEqualTo(ConcertEntity.SaleStatus.CLOSED);
+        assertThat(c.getStartsAt()).isEqualTo(STARTS);   // 일정은 그대로 둠
+
+        c.followLiveSessions(STARTS.plusDays(30), STARTS.plusDays(30), OPENS.plusDays(3));
+
+        assertThat(c.getCancelledAt()).isNull();
+        assertThat(c.getStartsAt()).isEqualTo(STARTS.plusDays(30));
+        assertThat(c.saleStatus(OPENS.plusDays(4))).isEqualTo(ConcertEntity.SaleStatus.ON_SALE);
+    }
+
+    /** 취소 시각이 있으면 시작 전이어도 CLOSED (회차 판매 상태도 같은 규칙) */
+    @Test
+    void cancelledIsClosedBeforeStart() {
+        assertThat(ConcertEntity.saleStatus(STARTS, OPENS, OPENS.plusDays(1), OPENS.plusDays(2)))
+                .isEqualTo(ConcertEntity.SaleStatus.CLOSED);
+    }
+
     /** null 은 그대로 - 대기열, 1인 매수처럼 보낸 값만 바뀝니다 */
     @Test
     void updateChangesOnlyGivenValues() {

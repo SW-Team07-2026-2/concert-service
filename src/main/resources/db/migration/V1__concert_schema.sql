@@ -78,6 +78,7 @@ CREATE TABLE concert (
     image_urls         VARCHAR(512)[] NOT NULL DEFAULT '{}',   -- 상세 이미지 (보여 줄 순서대로)
     source             VARCHAR(32),                      -- 수집 원본 (관리자가 수집 데이터로 등록할 때만) — 같은 공연 두 번 등록 방지
     external_id        VARCHAR(128),
+    cancelled_at       TIMESTAMPTZ,                      -- 12/02 모든 회차가 취소된 시각 (판매 종료로 보임 · 새 회차를 더하면 NULL)
     updated_at         TIMESTAMPTZ  NOT NULL,
     CONSTRAINT ck_concert_ends_after_start CHECK (ends_at > starts_at),
     CONSTRAINT ck_concert_open_before_start CHECK (booking_open_at < starts_at),
@@ -95,6 +96,8 @@ CREATE TABLE concert_session (
     id         BIGSERIAL   PRIMARY KEY,
     concert_id BIGINT      NOT NULL REFERENCES concert(id),
     starts_at  TIMESTAMPTZ NOT NULL,
+    cancelled_at     TIMESTAMPTZ,   -- 12/02 회차 취소 · 연기 — 판매 중지, 예매는 정리 작업이 전액 환불
+    cancel_notice_id BIGINT,        -- 환불이 끝나면 알림을 보낼 공지 (concert_notice · FK 없음 — 공지는 지울 수 있음) · 보내면 NULL
     CONSTRAINT uq_concert_session UNIQUE (concert_id, starts_at) DEFERRABLE INITIALLY DEFERRED
     -- concert_id 로 시작 — 공연의 회차 조회도 이 인덱스로. 커밋 때 검사 — 관리자 회차 목록 교체(지우기 · 시각 바꾸기 · 더하기)를 한 번에 해도 순서에 걸리지 않게
 );

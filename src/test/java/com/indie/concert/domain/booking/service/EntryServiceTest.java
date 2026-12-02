@@ -185,6 +185,32 @@ class EntryServiceTest {
         verify(bookings, never()).checkIn(anyLong(), anyLong(), any());
     }
 
+    /** 취소, 연기한 회차 - 환불 정리 전의 확정 예매도 QR 발급, 검표 모두 막음 (입장 기록 없음) */
+    @Test
+    void cancelledSessionBlocksQrAndCheckIn() {
+        paid(NOW_AT.plusMinutes(30));
+        cancelSession(NOW_AT.plusMinutes(30));
+        assertCode(() -> service.issue(3L, 30L), "ENTRY_NOT_AVAILABLE");
+
+        scanned(BookingEntity.Status.CONFIRMED, null, NOW_AT.plusMinutes(30));
+        cancelSession(NOW_AT.plusMinutes(30));
+        assertCode(() -> service.checkIn(42L, qr(), 77L), "ENTRY_NOT_AVAILABLE");
+        verify(bookings, never()).checkIn(anyLong(), anyLong(), any());
+    }
+
+    /** 검표 화면에서 취소한 회차는 빼고, 같은 공연의 다음 회차가 열려 있으면 그 회차 */
+    @Test
+    void openConcertsSkipsCancelledSession() {
+        ConcertSessionEntity cancelled = session(501L, 42L, NOW_AT.plusMinutes(20));
+        when(cancelled.isCancelled()).thenReturn(true);
+        when(sessions.findByStartsAtLessThanEqualAndStartsAtGreaterThanOrderByStartsAtAsc(NOW_AT.plusMinutes(60), NOW_AT.minusMinutes(30)))
+                .thenReturn(List.of(cancelled));
+        when(concerts.findAllById(Set.of())).thenReturn(List.of());
+        when(venues.findAllById(List.of())).thenReturn(List.of());
+
+        assertThat(service.openConcerts()).isEmpty();
+    }
+
     /** 검표 화면 - 입장이 열린 회차가 있는 공연마다 한 줄 (같은 공연의 회차 둘이 열려 있으면 먼저 시작하는 회차) */
     @Test
     void openConcertsListsOneRowPerConcert() {
@@ -213,6 +239,12 @@ class EntryServiceTest {
         BookingEntity b = booking(BookingEntity.Status.CONFIRMED, null);
         when(bookings.findByIdAndUserId(30L, 3L)).thenReturn(Optional.of(b));
         when(sessions.findById(SESSION)).thenReturn(Optional.of(new ConcertSessionEntity(42L, sessionStartsAt)));
+    }
+
+    private void cancelSession(OffsetDateTime startsAt) {
+        ConcertSessionEntity s = new ConcertSessionEntity(42L, startsAt);
+        s.cancel(NOW_AT.minusMinutes(5), 99L);
+        when(sessions.findById(SESSION)).thenReturn(Optional.of(s));
     }
 
     private BookingEntity scanned(BookingEntity.Status status, OffsetDateTime checkedInAt, OffsetDateTime sessionStartsAt) {

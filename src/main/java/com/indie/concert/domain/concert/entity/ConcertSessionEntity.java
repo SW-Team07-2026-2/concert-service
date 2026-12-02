@@ -25,6 +25,12 @@ public class ConcertSessionEntity {
 
     private OffsetDateTime startsAt;
 
+    /** 취소, 연기한 시각 - 판매 중지 (예매는 정리 작업이 전액 환불) */
+    private OffsetDateTime cancelledAt;
+
+    /** 환불이 끝나면 알림을 보낼 공지 - 보내면 null */
+    private Long cancelNoticeId;
+
     protected ConcertSessionEntity() {}
 
     public ConcertSessionEntity(long concertId, OffsetDateTime startsAt) {
@@ -37,7 +43,22 @@ public class ConcertSessionEntity {
         this.startsAt = startsAt;
     }
 
+    /**
+     * 회차 취소, 연기 - 판매를 멈추고 환불이 끝난 뒤 알릴 공지를 기억합니다
+     *
+     * @param at 취소한 시각
+     * @param noticeId 환불이 끝나면 알림을 보낼 공지 ID
+     */
+    public void cancel(OffsetDateTime at, long noticeId) {
+        this.cancelledAt = at;
+        this.cancelNoticeId = noticeId;
+    }
+
+    public boolean isCancelled() { return cancelledAt != null; }
+
     public Long getId() { return id; }
     public Long getConcertId() { return concertId; }
     public OffsetDateTime getStartsAt() { return startsAt; }
+    public OffsetDateTime getCancelledAt() { return cancelledAt; }
+    public Long getCancelNoticeId() { return cancelNoticeId; }
 }
