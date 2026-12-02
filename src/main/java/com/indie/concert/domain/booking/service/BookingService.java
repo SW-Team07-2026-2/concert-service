@@ -222,7 +222,7 @@ public class BookingService {
         List<BookingSummary> items = rows.stream().map(b -> {
             ConcertEntity c = concerts.get(b.getConcertId());
             ConcertSessionEntity session = sessions.get(b.getSessionId());
-            EntryInfo entry = entryWindow.info(b, session.getStartsAt(), now);
+            EntryInfo entry = entryWindow.info(b, session, now);
             return new BookingSummary(b.getId(), b.getStatus().name(), b.getTotalPrice(), b.getCreatedAt(),
                     c.getId(), c.getTitle(), session.getStartsAt(), b.getSessionId(),
                     entry.entryStatus(), entry.entryQrOpensAt(), entry.entryQrClosesAt(), entry.checkedInAt(), entry.serverTime());
@@ -242,7 +242,7 @@ public class BookingService {
         ConcertEntity c = concertRepository.findById(b.getConcertId()).orElseThrow();
         ConcertSessionEntity session = sessionRepository.findById(b.getSessionId()).orElseThrow();
         VenueEntity v = venueRepository.findById(c.getVenueId()).orElseThrow();
-        EntryInfo entry = entryWindow.info(b, session.getStartsAt(), OffsetDateTime.now(clock));
+        EntryInfo entry = entryWindow.info(b, session, OffsetDateTime.now(clock));
         return new BookingDetail(b.getId(), b.getStatus().name(), b.getTotalPrice(), b.getPgOrderId(), b.getCreatedAt(),
                 b.getStatus() == BookingEntity.Status.PENDING ? expiresAt(b) : null,
                 b.getStatus() == BookingEntity.Status.PENDING ? expiresIn(b) : null,

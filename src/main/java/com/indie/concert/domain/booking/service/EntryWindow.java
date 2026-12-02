@@ -2,6 +2,7 @@ package com.indie.concert.domain.booking.service;
 
 import com.indie.concert.domain.booking.dto.response.EntryInfo;
 import com.indie.concert.domain.booking.entity.BookingEntity;
+import com.indie.concert.domain.concert.entity.ConcertSessionEntity;
 import com.indie.concert.global.config.ConcertProperties;
 import org.springframework.stereotype.Component;
 
@@ -89,6 +90,19 @@ public class EntryWindow {
     public EntryInfo info(BookingEntity booking, OffsetDateTime sessionStartsAt, OffsetDateTime now) {
         return new EntryInfo(status(booking, sessionStartsAt, now).name(), opensAt(sessionStartsAt), closesAt(sessionStartsAt),
                 booking.getCheckedInAt(), now);
+    }
+
+    /**
+     * 티켓 화면의 입장 상태 - 취소, 연기한 회차의 예매는 환불 정리 전이어도 UNAVAILABLE (QR 발급, 검표도 막힘)
+     *
+     * @param booking 입장 상태를 확인할 예매
+     * @param session 예매한 회차
+     * @param now 판정 기준 시각
+     */
+    public EntryInfo info(BookingEntity booking, ConcertSessionEntity session, OffsetDateTime now) {
+        EntryInfo info = info(booking, session.getStartsAt(), now);
+        if (!session.isCancelled()) return info;
+        return new EntryInfo(Status.UNAVAILABLE.name(), info.entryQrOpensAt(), info.entryQrClosesAt(), info.checkedInAt(), info.serverTime());
     }
 
     /** 회차 시작 전 입장 허용 시간을 분 단위로 반환합니다. */
