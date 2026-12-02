@@ -634,14 +634,15 @@ class ConcertSchemaTest {
         assertThat(OffsetDateTime.parse(event.get("startsAt").asText()))                       // 알림의 공연 시각 = 취소한 회차
                 .isAtSameInstantAs(jdbc.queryForObject("SELECT starts_at FROM concert_session WHERE id = ?", OffsetDateTime.class, session));
 
-        // 연기 - 새 회차를 더하면 다시 판매, 취소한 회차의 시각은 바꿀 수 없음
-        OffsetDateTime later = created.startsAt().plusDays(30);
+        // 연기 - 새 회차를 더하면 다시 판매, 취소한 회차의 시각은 바꿀 수 없음 (시각은 DB 값 기준 - 관리자 화면도 조회한 값을 그대로 보냄)
+        OffsetDateTime first = detail.sessions().get(0).startsAt();
+        OffsetDateTime later = first.plusDays(30);
         assertThatThrownBy(() -> admin.update(id, new ConcertUpdateRequest(null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, List.of(new SessionRequest(session, later))))).isInstanceOf(GeneralException.class);
         ConcertDetail postponed = admin.update(id, new ConcertUpdateRequest(null, null, null, null, later.plusHours(8), null, null, null,
-                null, null, null, null, null, null, List.of(new SessionRequest(session, created.startsAt()), new SessionRequest(null, later))));
+                null, null, null, null, null, null, List.of(new SessionRequest(session, first), new SessionRequest(null, later))));
         assertThat(postponed.cancelledAt()).isNull();
-        assertThat(postponed.startsAt()).isEqualTo(later);
+        assertThat(postponed.startsAt()).isAtSameInstantAs(later);
         assertThat(postponed.saleStatus()).isEqualTo("SCHEDULED");                               // 오픈 시각(20일 뒤) 전
         assertThat(postponed.sessions()).extracting(SessionView::saleStatus).containsExactly("CLOSED", "SCHEDULED");
     }
