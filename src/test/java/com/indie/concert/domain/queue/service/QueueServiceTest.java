@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -145,6 +146,48 @@ class QueueServiceTest {
         assertThat(pollAfterAtRank(2)).isEqualTo(15_000);
         service.admit(concert);
         verify(store, never()).admit(anyLong(), any(), anyInt());
+    }
+
+    /** 주기가 1초보다 길어지면 흐른 시간만큼 더 들여 초당 20명을 맞춤 - 최대 2배 */
+    @Test
+    void admitBatchFollowsElapsedTime() {
+        MovingClock clock = new MovingClock(NOW);
+        QueueService timed = new QueueService(store, entries, concerts, seats,
+                new ConcertProperties(null, null, null, "Asia/Seoul", null,
+                        new ConcertProperties.Queue(20, 1000, 200, 5000, 1000, 15, 10, 2000, 15000, 3000, 5000),
+                        null, null, null, null, null),
+                new SimpleMeterRegistry(), clock);
+        ConcertEntity concert = onSaleConcert();
+        seatCounts(100, 100, 100);
+        when(store.isReady(1L)).thenReturn(true);
+        when(store.lead(eq(1L), any())).thenReturn(true);
+        when(store.admit(eq(1L), any(), anyInt())).thenReturn(new QueueStore.Admission(List.of(), List.of()));
+
+        timed.admit(concert);                       // 첫 처리 20
+        clock.advanceMillis(1500);
+        timed.admit(concert);                       // 1.5초 -> 30
+        clock.advanceMillis(10_000);
+        timed.admit(concert);                       // 10초 -> 상한 40
+
+        InOrder order = inOrder(store);
+        for (int want : List.of(20, 30, 40)) {
+            order.verify(store).admit(eq(1L), argThat(tokens -> tokens.size() == want), anyInt());
+        }
+    }
+
+    /** 시험용 - 앞으로만 가는 시계 */
+    private static final class MovingClock extends Clock {
+        private Instant now;
+
+        MovingClock(Instant now) { this.now = now; }
+
+        void advanceMillis(long ms) { now = now.plusMillis(ms); }
+
+        @Override public ZoneOffset getZone() { return ZoneOffset.UTC; }
+
+        @Override public Clock withZone(java.time.ZoneId zone) { return this; }
+
+        @Override public Instant instant() { return now; }
     }
 
     /** 좌석을 아직 안 올린 공연(0석)은 매진으로 보지 않고 예전처럼 입장시킵니다 */

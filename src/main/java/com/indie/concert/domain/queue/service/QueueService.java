@@ -31,6 +31,8 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
@@ -54,6 +56,7 @@ public class QueueService {
     private final Timer rebuildTimer;
     private final Clock clock;
     private final String instanceId = UUID.randomUUID().toString();
+    private final Map<Long, Long> lastAdmitAt = new ConcurrentHashMap<>();   // 공연 -> 지난 입장 처리 시각(ms), 이 Pod 가 리더일 때
 
     /**
      * k6 3,000명 - 2초 폴링마다 공연을 DB 에서 읽어 초당 약 1,500번, DB 풀 대기 155번.
@@ -229,8 +232,9 @@ public class QueueService {
             if (!store.lead(concertId, instanceId)) return;
             if (!store.isReady(concertId) && !rebuild(concertId, concert.getLastStartsAt(), false)) return;
             if (seats(concertId).noneToPick()) return;
-            List<String> tokens = new ArrayList<>(props.admitBatch());
-            for (int i = 0; i < props.admitBatch(); i++) tokens.add(newToken());
+            int batch = batchSize(concertId);
+            List<String> tokens = new ArrayList<>(batch);
+            for (int i = 0; i < batch; i++) tokens.add(newToken());
             QueueStore.Admission admission = store.admit(concertId, tokens, props.maxPopsPerTick());
             entries.markAdmitted(concertId, admission.admitted(), now());
             entries.markLeft(concertId, admission.dropped());
@@ -241,6 +245,21 @@ public class QueueService {
         } catch (QueueStore.Unavailable e) {
             log.warn("queue_admit_skipped concertId={} error={}", concertId, e.getMessage());
         }
+    }
+
+    /**
+     * 이번에 들일 인원 - 지난 처리 뒤 흐른 시간만큼 (초당 admitBatch 명을 맞춤, 최대 2배).
+     * 주기는 한 바퀴(대기열 켠 판매 중 공연 전부)가 끝난 뒤 1초라 공연이 많거나 CPU 가 밀리면 1초보다 깁니다 - 12/03 AWS S4 공연 61개, 1.4~1.6초, 초당 12~14명
+     *
+     * @param concertId 입장 처리할 공연
+     * @return 이 Pod 의 첫 처리면 admitBatch, 아니면 admitBatch x 흐른 시간 / admit-interval-ms (1 ~ admitBatch x 2)
+     */
+    private int batchSize(long concertId) {
+        long now = clock.millis();
+        Long last = lastAdmitAt.put(concertId, now);
+        if (last == null) return props.admitBatch();
+        long scaled = Math.round(props.admitBatch() * (double) (now - last) / props.admitIntervalMs());
+        return (int) Math.max(1, Math.min(props.admitBatch() * 2L, scaled));
     }
 
     /**
